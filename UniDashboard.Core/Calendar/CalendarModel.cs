@@ -86,7 +86,7 @@ public static class CalendarModel
     {
         if (exams is null) return;
         var list = exams.ToList();
-        var registeredCourses = list.Where(x => x.Exam.Registered && x.Exam.Status == ExamStatus.Active).Select(x => x.Enrolment.Key).ToHashSet();
+        var registeredCourses = list.Where(x => x.Exam.Registered && x.Exam.Status == ExamStatus.Active && x.Exam.Begin > now).Select(x => x.Enrolment.Key).ToHashSet();
 
         foreach (var (x, e) in list)
         {

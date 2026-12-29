@@ -84,6 +84,8 @@ public static class ExamDiffer
 
         foreach (var gone in oldActive.Values)
         {
+            // u:find drops old dates: an exam the student sat stays in the history.
+            if (gone.Registered && gone.Begin < now) { result.Add(gone); continue; }
             gone.Status = ExamStatus.Removed; gone.Change = ExamChange.Removed; gone.LastChangedAt = now;
             result.Add(gone);
             events.Add(new(ExamChange.Removed, gone, gone));

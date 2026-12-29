@@ -38,16 +38,16 @@ public static class NotificationRules
     /// "Closes soon": within the reminder threshold of the window end, and no exam date of that course is registered yet.
     /// </summary>
     public static IEnumerable<PendingNotification> ExamReminders(
-        IEnumerable<(Univie.ExamRecord Exam, Univie.EnrolmentRecord Enrolment)> all, AppSettings s, DateTimeOffset now)
+        IEnumerable<(Univie.ExamRecord Exam, Univie.EnrolmentRecord Enrolment)> all, AppSettings s, DateTimeOffset now, IReadOnlySet<string>? passed = null)
     {
         var list = all.Where(x => x.Exam.Status == Univie.ExamStatus.Active).ToList();
-        var registeredCourses = list.Where(x => x.Exam.Registered).Select(x => x.Enrolment.Key).ToHashSet();
+        var registeredCourses = list.Where(x => x.Exam.Registered && x.Exam.Begin >= now).Select(x => x.Enrolment.Key).ToHashSet();
         var threshold = TimeSpan.FromHours(s.ReminderHours);
         var de = System.Globalization.CultureInfo.GetCultureInfo("de-AT");
 
         foreach (var (x, e) in list)
         {
-            if (x.Begin < now || !x.HasWindow || registeredCourses.Contains(e.Key)) continue;
+            if (x.Begin < now || !x.HasWindow || registeredCourses.Contains(e.Key) || passed?.Contains(e.Key) == true) continue;
             var when = x.TimeKnown ? x.Begin.ToLocalTime().ToString("ddd d.M. HH:mm", de) : x.Begin.ToLocalTime().ToString("ddd d.M.", de);
             var id = Univie.UnivieSyncService.Id(e.Key);
 

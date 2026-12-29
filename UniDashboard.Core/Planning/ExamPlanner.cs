@@ -6,7 +6,7 @@ namespace UniDashboard.Core.Planning;
 
 public enum PlanStrategy { Earliest, Latest, Spread }
 
-public record PlanCourse(string Key, string Title, IReadOnlyList<ExamRecord> Options);
+public record PlanCourse(string Key, string Title, IReadOnlyList<ExamRecord> Options, IReadOnlyList<ExamAttempt>? Attempts = null);
 public record PlanBusy(DateTimeOffset Begin, DateTimeOffset End, string Title);
 
 public class PlanSettings
@@ -78,20 +78,42 @@ public static class ExamPlanner
         var today = CalendarModel.DayOf(now);
         var candidates = new List<(PlanEntry Entry, List<PlanOption> Choices)>();
 
-        foreach (var course in courses.Where(c => !settings.Excluded.Contains(c.Key)))
+        foreach (var course in courses.Where(c => !settings.Excluded.Contains(c.Key) && c.Attempts?.Any(a => a.Outcome == ExamOutcome.Passed) != true))
         {
             var entry = new PlanEntry { Course = course };
             foreach (var x in course.Options.Where(o => o.Status == ExamStatus.Active).OrderBy(o => o.Begin))
-                entry.Options.Add(BuildOption(x, busy, now, today, settings));
+            {
+                var option = BuildOption(x, busy, now, today, settings);
+                if (AttemptOn(course, x) is { Outcome: not ExamOutcome.Pending } done)
+                {
+                    option.Eligible = false;
+                    option.IneligibleReason = "Marked as " + done.Outcome.ToString().ToLowerInvariant();
+                }
+                entry.Options.Add(option);
+            }
             result.Entries.Add(entry);
 
             // Which options may the search choose from?
             List<PlanOption> choices;
-            var registered = entry.Options.Where(o => o.Exam.Registered).ToList();
+            // Every upcoming registration counts; dates already sat or called off do not.
+            var registered = entry.Options.Where(o => o.Exam.Registered && !IsPast(o.Exam, now, today)
+                                                      && AttemptOn(course, o.Exam) is null or { Outcome: ExamOutcome.Pending }).ToList();
             if (registered.Count > 0)
             {
-                choices = [registered[0]];
                 entry.FixedReason = "registered";
+                foreach (var extra in registered.Skip(1))
+                {
+                    var more = new PlanEntry { Course = course, FixedReason = "registered" };
+                    more.Options.AddRange(entry.Options);
+                    result.Entries.Add(more);
+                    candidates.Add((more, [extra]));
+                }
+                choices = [registered[0]];
+            }
+            else if (WaitingFor(course, now, today) is { } day)
+            {
+                entry.UnplannedReason = $"Waiting for the result of the exam on {day.ToString("d.M.", De)}";
+                continue;
             }
             else if (settings.Pins.TryGetValue(course.Key, out var pin) && entry.Options.FirstOrDefault(o => o.Exam.Key == pin) is { } pinned)
             {
@@ -161,6 +183,18 @@ public static class ExamPlanner
 
     // ---------- options
 
+    static ExamAttempt? AttemptOn(PlanCourse c, ExamRecord x) => c.Attempts?.FirstOrDefault(a => a.Day == CalendarModel.DayOf(x.Begin));
+
+    static bool IsPast(ExamRecord x, DateTimeOffset now, DateOnly today) => x.TimeKnown ? x.End < now : CalendarModel.DayOf(x.Begin) < today;
+
+    /// <summary>The day of a sat exam that has neither a result nor a mark yet.</summary>
+    static DateOnly? WaitingFor(PlanCourse c, DateTimeOffset now, DateOnly today)
+    {
+        var days = c.Options.Where(o => o.Registered && IsPast(o, now, today) && AttemptOn(c, o) is null).Select(o => CalendarModel.DayOf(o.Begin))
+            .Concat((c.Attempts ?? []).Where(a => a.Outcome == ExamOutcome.Pending && a.Day < today).Select(a => a.Day)).ToList();
+        return days.Count > 0 ? days.Max() : null;
+    }
+
     static PlanOption BuildOption(ExamRecord x, IReadOnlyList<PlanBusy> busy, DateTimeOffset now, DateOnly today, PlanSettings settings)
     {
         var day = CalendarModel.DayOf(x.Begin);
@@ -169,7 +203,7 @@ public static class ExamPlanner
         var o = new PlanOption { Exam = x, From = from, To = to };
 
         // Eligibility: still ahead of us, and registration not already closed.
-        if (x.TimeKnown ? x.End < now : day < today) { o.Eligible = false; o.IneligibleReason = "Date already passed"; }
+        if (IsPast(x, now, today)) { o.Eligible = false; o.IneligibleReason = "Date already passed"; }
         else if (x.HasWindow && x.EnrollTo < now) { o.Eligible = false; o.IneligibleReason = "Registration already closed"; }
         else if ((settings.NotBefore is { } nb && day < nb) || (settings.NotAfter is { } na && day > na))
         { o.Eligible = false; o.IneligibleReason = "Outside your date range"; }

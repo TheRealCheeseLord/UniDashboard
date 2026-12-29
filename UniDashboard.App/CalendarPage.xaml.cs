@@ -78,11 +78,18 @@ public sealed partial class CalendarPage : Page
     List<(ExamRecord Exam, EnrolmentRecord Enrolment)> LoadExams(DateOnly first, int days)
     {
         if (!A.Settings.ShowExams) return [];
-        var list = A.Db.GetExamsBetween(StartOf(first), StartOf(first.AddDays(days)));
+        _attempts = A.Db.GetAttempts();
+        var passed = A.Db.PassedEnrolments();
+        // A passed course needs no further dates or registration windows: keep only what was actually sat or booked.
+        var list = A.Db.GetExamsBetween(StartOf(first), StartOf(first.AddDays(days)))
+            .Where(x => !passed.Contains(x.Enrolment.Key) || x.Exam.Registered || AttemptOf(x.Exam) is not null).ToList();
         return A.Settings.ShowMovedRemoved ? list : list.Where(x => x.Exam.Status != ExamStatus.Removed).ToList();
     }
 
     readonly Dictionary<string, ExamRecord> _examByEventId = new();
+    List<ExamAttempt> _attempts = [];
+
+    ExamAttempt? AttemptOf(ExamRecord x) => _attempts.FirstOrDefault(a => a.EnrolmentKey == x.EnrolmentKey && a.Day == CalendarModel.DayOf(x.Begin));
 
     /// <summary>
     /// Exams with a known time are events in the time grid: registered ones like normal events, all other (possible) dates
@@ -98,7 +105,13 @@ public sealed partial class CalendarPage : Page
             var (status, note) = x.Status == ExamStatus.Removed ? ("removed", "Exam date removed")
                 : x.Registered ? ("active", "You are registered for this exam")
                 : ("possible", "Possible exam date" + (x.Change == ExamChange.Changed ? " (changed)" : ""));
-            list.Add(new(id, "Exam: " + e.Title, x.Begin, x.End, false, x.Room, x.When, e.MoodleUrl, "exam", e.Title, status, note));
+            var mark = "";
+            if (AttemptOf(x) is { Outcome: not ExamOutcome.Pending } done)
+            {
+                (status, note) = ("active", OutcomeUi.Label(done));
+                mark = OutcomeUi.Glyph(done.Outcome) + " ";
+            }
+            list.Add(new(id, mark + "Exam: " + e.Title, x.Begin, x.End, false, x.Room, x.When, e.MoodleUrl, "exam", e.Title, status, note));
         }
         return list;
     }
@@ -609,6 +622,13 @@ public sealed partial class CalendarPage : Page
             sp.Children.Add(T(x.TimeKnown ? $"{x.Begin.ToLocalTime().ToString("dddd, d. MMMM yyyy", de)}, {Time(x.Begin)} – {Time(x.End)}"
                                           : $"{x.Begin.ToLocalTime().ToString("dddd, d. MMMM yyyy", de)} (time not published yet)"));
             if (x.Registered) sp.Children.Add(T("✅ You are registered for this date", bold: true));
+            var stored = AttemptOf(x);
+            if (stored is not null || x.Registered || x.Begin < now)
+            {
+                var attempt = stored ?? OutcomeUi.For(_attempts, x, item.CourseTitle ?? x.Title);
+                sp.Children.Add(T(OutcomeUi.Label(attempt), bold: true));
+                sp.Children.Add(OutcomeUi.Picker(attempt, () => { fly.Hide(); Render(); }));
+            }
             if (x.Status == ExamStatus.Removed) sp.Children.Add(T("⚠ This exam date was removed", bold: true));
             else if (x.Change == ExamChange.Changed)
                 sp.Children.Add(T("⚠ Changed" + (x.PrevBegin is { } pb && pb != x.Begin ? $" — was {Dt(pb)}" : "") +

@@ -64,6 +64,7 @@ public partial class UnivieSyncService(
         catch (Exception e) when (e is HttpRequestException or JsonException)
         { log?.Invoke("section exams failed: " + e.Message); }
 
+        notified += SyncAttempts(uspace.LastExamResults, fresh.Count > 0, now);
         notified += SendExamReminders(now);
 
         // Enrolments u:space no longer lists. Guard: an empty list may be an API hiccup.
@@ -180,7 +181,8 @@ public partial class UnivieSyncService(
 
         foreach (var x in g?.Exams ?? [])
         {
-            var reg = mine.FirstOrDefault(r => r.ExtId.Length > 0 && (r.ExtId == x.ExtId || r.ExtId == x.Id))
+            var reg = mine.FirstOrDefault(r => r.UfindId.Length > 0 && (r.UfindId == x.ExtId || r.UfindId == x.Id))
+                      ?? mine.FirstOrDefault(r => r.ExtId.Length > 0 && (r.ExtId == x.ExtId || r.ExtId == x.Id))
                       ?? mine.FirstOrDefault(r => r.Begin is { } b && b.ToLocalTime().Date == x.Begin.ToLocalTime().Date && !used.Contains(r));
             if (reg is not null) used.Add(reg);
             list.Add(new()
@@ -222,7 +224,7 @@ public partial class UnivieSyncService(
     int SendExamReminders(DateTimeOffset now)
     {
         var n = 0;
-        foreach (var p in NotificationRules.ExamReminders(db.GetAllExams(), settings, now)) n += Send(p, now);
+        foreach (var p in NotificationRules.ExamReminders(db.GetAllExams(), settings, now, db.PassedEnrolments())) n += Send(p, now);
         return n;
     }
 

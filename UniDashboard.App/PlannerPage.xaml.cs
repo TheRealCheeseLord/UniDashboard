@@ -20,6 +20,7 @@ public sealed partial class PlannerPage : Page
     bool _loading = true;
 
     List<PlanCourse> _courses = [];
+    List<ExamAttempt> _attempts = [];
     PlanResult? _result;
     readonly Dictionary<string, PlanEntry> _entryByEventId = new();
 
@@ -46,9 +47,10 @@ public sealed partial class PlannerPage : Page
 
     void Load()
     {
+        _attempts = A.Db.GetAttempts();
         _courses = A.Db.GetAllExams().GroupBy(x => x.Enrolment.Key)
-            .Select(g => new PlanCourse(g.Key, g.First().Enrolment.Title, g.Select(x => x.Exam).ToList()))
-            .Where(c => c.Options.Any(o => o.Status == ExamStatus.Active))
+            .Select(g => new PlanCourse(g.Key, g.First().Enrolment.Title, g.Select(x => x.Exam).ToList(), _attempts.Where(a => a.EnrolmentKey == g.Key).ToList()))
+            .Where(c => c.Options.Any(o => o.Status == ExamStatus.Active) && c.Attempts!.All(a => a.Outcome != ExamOutcome.Passed))
             .OrderBy(c => c.Title).ToList();
     }
 
@@ -145,7 +147,7 @@ public sealed partial class PlannerPage : Page
         if (unplanned > 0) summary.Add($"{unplanned} course(s) not planned");
         PlanPanel.Children.Add(new TextBlock
         {
-            Text = r.Timeline.Count == 0 && unplanned == 0 ? (_courses.Count == 0 ? "None of your courses has published exam dates yet." : "No course selected.") : string.Join("  ·  ", summary),
+            Text = r.Timeline.Count == 0 && unplanned == 0 ? (_courses.Count == 0 ? "No open exams to plan." : "No course selected.") : string.Join("  ·  ", summary),
             FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap,
         });
 
@@ -161,7 +163,37 @@ public sealed partial class PlannerPage : Page
         // ---- courses (include / pin / alternatives)
         PlanPanel.Children.Add(new TextBlock { Text = "Courses & dates", Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"], Margin = new Thickness(0, 18, 0, 2) });
         foreach (var course in _courses)
-            PlanPanel.Children.Add(Card(course, r.Entries.FirstOrDefault(e => e.Course.Key == course.Key), settings));
+            PlanPanel.Children.Add(Card(course, r.Entries.Where(e => e.Course.Key == course.Key).ToList(), settings));
+
+        BuildResults();
+    }
+
+    /// <summary>Exams already sat or marked, newest first, each with its outcome picker.</summary>
+    void BuildResults()
+    {
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var list = _attempts.Where(a => a.Day < today || a.Outcome != ExamOutcome.Pending).OrderByDescending(a => a.Day).ToList();
+        if (list.Count == 0) return;
+        PlanPanel.Children.Add(new TextBlock { Text = "Results", Style = (Style)Application.Current.Resources["SubtitleTextBlockStyle"], Margin = new Thickness(0, 18, 0, 2) });
+        foreach (var a in list)
+        {
+            var text = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+            text.Children.Add(new TextBlock { Text = a.Title, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+            text.Children.Add(new TextBlock
+            {
+                Text = a.Day.ToString("ddd d. MMM yyyy", De) + "  ·  " + OutcomeUi.Label(a) + (a.Ects is { } ects ? $"  ·  {ects.ToString(De)} ECTS" : ""),
+                FontSize = 13, TextWrapping = TextWrapping.Wrap,
+                Foreground = a.Outcome == ExamOutcome.Failed ? Res("SystemFillColorCriticalBrush") : Res("TextFillColorSecondaryBrush"),
+            });
+            var g = new Grid { ColumnSpacing = 12 };
+            g.ColumnDefinitions.Add(new() { Width = new GridLength(1, GridUnitType.Star) });
+            g.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            g.Children.Add(text);
+            var pick = OutcomeUi.Picker(a, () => { Load(); Refresh(); });
+            Grid.SetColumn(pick, 1);
+            g.Children.Add(pick);
+            PlanPanel.Children.Add(new Border { Child = g, Padding = new Thickness(12, 8, 14, 8), CornerRadius = new CornerRadius(8), Background = Res("CardBackgroundFillColorDefaultBrush") });
+        }
     }
 
     FrameworkElement Connector(int gap, PlanSettings settings, int? target)
@@ -255,8 +287,9 @@ public sealed partial class PlannerPage : Page
 
     // ---------- courses & alternatives
 
-    FrameworkElement Card(PlanCourse course, PlanEntry? entry, PlanSettings settings)
+    FrameworkElement Card(PlanCourse course, List<PlanEntry> entries, PlanSettings settings)
     {
+        var entry = entries.FirstOrDefault();
         var included = entry is not null;
         var stack = new StackPanel { Spacing = 4 };
 
@@ -275,11 +308,12 @@ public sealed partial class PlannerPage : Page
 
         if (entry is not null)
         {
-            if (entry.Chosen is { } c)
-                stack.Children.Add(new TextBlock
-                {
-                    Text = "Recommended: " + Describe(c), FontSize = 14, Margin = new Thickness(36, 0, 0, 0), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
-                });
+            if (entry.Chosen is not null)
+                foreach (var each in entries)
+                    stack.Children.Add(new TextBlock
+                    {
+                        Text = (each.FixedReason == "registered" ? "Registered: " : "Recommended: ") + Describe(each.Chosen!), FontSize = 14, Margin = new Thickness(36, 0, 0, 0), TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true,
+                    });
             else
                 stack.Children.Add(new TextBlock { Text = "Not planned: " + entry.UnplannedReason, FontSize = 14, Margin = new Thickness(36, 0, 0, 0), Foreground = Res("SystemFillColorCautionBrush") });
 

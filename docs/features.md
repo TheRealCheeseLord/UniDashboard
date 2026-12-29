@@ -75,6 +75,14 @@ For each course with several exam dates the planner picks one, according to your
 
 You can pin a date, exclude a course, or restrict the range. Plan cards show a coral date tile (green outline when registered, red when the exam clashes); the course list below has a blue chip per course. Gaps between exams are colour-coded. **The planner is only a recommendation; nothing is registered for you.** Register for the dates in u:space yourself.
 
+### Results and multiple registrations
+
+- Every sync reads your grades from u:space (**Prüfungsleistungen**). 1–4 counts as passed, 5 as failed; "did not show up" counts as missed and a deregistration as cancelled.
+- You can set or correct the outcome (*Passed, Failed, Missed, Cancelled*) in the planner's **Results** list, in an exam's calendar details or on the course page. Your mark wins; *Automatic* returns to what u:space says.
+- Passed courses leave the planner. Failed, missed and cancelled ones are planned again. A sat exam without a result is shown as waiting.
+- All your upcoming registrations are planned and shown, also several for one course. You still register in u:space.
+- Grades stay on your PC: they are not written to `.ics` files or Google Calendar.
+
 ## Export
 
 ![Export](screenshots/export-ics.png)
@@ -90,7 +98,7 @@ Takes your lectures and the exams you are registered for to a calendar app.
 
 A hidden scheduled task runs `UniDashboard.Agent.exe` at logon and then every *N* minutes. It performs one sync pass (Moodle assignments, u:space/u:find courses, optionally Google Calendar), raises the toasts you enabled, and exits. Clicking a toast opens the app on the relevant assignment or course. Never more than one sync runs at a time, even if the app and the agent overlap.
 
-Toast kinds include: new / changed assignments, deadline reminders, new enrolment, enrolment status change (waitlist, deregistered...), session moved / changed / cancelled / added, exam dates changed, exam registration opens or closes soon, and "login required".
+Toast kinds include: new / changed assignments, deadline reminders, new enrolment, enrolment status change (waitlist, deregistered...), session moved / changed / cancelled / added, exam dates changed, exam registration opens or closes soon, new exam result, and "login required".
 
 ## Word documents
 

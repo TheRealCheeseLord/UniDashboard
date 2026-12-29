@@ -226,6 +226,7 @@ public sealed partial class CoursesPage : Page
         if (_current is null) return;
         var now = DateTimeOffset.Now;
         var exams = A.Db.GetExams(_current.Key).Where(x => x.Status == ExamStatus.Active || A.Settings.ShowMovedRemoved && x.Begin > now.AddDays(-7)).ToList();
+        var attempts = A.Db.GetAttempts();
         if (exams.Count == 0) return;
 
         ExamsPanel.Children.Add(SectionHeader("\uE787", ExamColor, "Exams"));
@@ -240,11 +241,16 @@ public sealed partial class CoursesPage : Page
                 : $"registration closed ({Dt(x.EnrollTo!.Value)})";
             var status = x.Status == ExamStatus.Removed ? " — removed"
                 : x.Change == ExamChange.Changed ? " — changed" + (x.PrevBegin is { } pb && pb != x.Begin ? $" (was {Dt(pb)})" : "") : "";
-            var sub = (x.Registered ? "✔ registered · " : "") + reg + (x.DisenrollUntil is { } du && x.HasWindow ? $" · deregister until {Dt(du)}" : "") +
+            var stored = attempts.FirstOrDefault(a => a.EnrolmentKey == x.EnrolmentKey && a.Day == UniDashboard.Core.Calendar.CalendarModel.DayOf(x.Begin));
+            var sub = (stored is null ? "" : OutcomeUi.Label(stored) + " · ") + (x.Registered ? "✔ registered · " : "") + reg + (x.DisenrollUntil is { } du && x.HasWindow ? $" · deregister until {Dt(du)}" : "") +
                       (string.IsNullOrWhiteSpace(x.When) ? "" : "\n" + DocxGenerator.HtmlToPlainText(x.When!).Replace("\n", " "));
             ExamsPanel.Children.Add(ItemRow(x.Registered ? "\uE73E" : "\uE787", ExamColor, when + status, sub,
                 x.End < now ? 0.55 : x.Status == ExamStatus.Removed ? 0.7 : 1,
                 x.Registered ? Res("AccentTextFillColorPrimaryBrush") : Res("TextFillColorPrimaryBrush"), x.Status == ExamStatus.Removed));
+            if (stored is null && !x.Registered && x.Begin >= now) continue;
+            var pick = OutcomeUi.Picker(stored ?? OutcomeUi.For(attempts, x, _current.Title), BuildExams);
+            pick.Margin = new Thickness(40, 0, 0, 4);
+            ExamsPanel.Children.Add(pick);
         }
     }
 

@@ -36,6 +36,8 @@ public class Database
             hash TEXT, status INTEGER, change INTEGER, first_seen_at INTEGER, last_changed_at INTEGER, prev_begin INTEGER, prev_enroll_from INTEGER, prev_enroll_to INTEGER);
         CREATE INDEX IF NOT EXISTS idx_exams_enr ON exams(enrolment_key);
         CREATE TABLE IF NOT EXISTS curriculum_trees(path_id TEXT, semester TEXT, study_name TEXT, fetched_at INTEGER, json TEXT, PRIMARY KEY(path_id, semester));
+        CREATE TABLE IF NOT EXISTS exam_attempts(id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT, enrolment_key TEXT, day TEXT, title TEXT,
+            grade TEXT, ects REAL, auto INTEGER, manual INTEGER);
         CREATE TABLE IF NOT EXISTS exam_registrations_raw(shape TEXT PRIMARY KEY, first_seen_at INTEGER, sample_json TEXT);
         CREATE TABLE IF NOT EXISTS enrolment_snapshots(id INTEGER PRIMARY KEY AUTOINCREMENT, enrolment_key TEXT, taken_at INTEGER, hash TEXT, json TEXT, change_kinds TEXT);
         CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, title TEXT, start_at INTEGER, end_at INTEGER, all_day INTEGER,
@@ -474,6 +476,64 @@ public class Database
     /// <summary>All exams of all active enrolments (for reminders).</summary>
     public List<(ExamRecord Exam, EnrolmentRecord Enrolment)> GetAllExams() =>
         GetExamsBetween(DateTimeOffset.FromUnixTimeSeconds(0), DateTimeOffset.FromUnixTimeSeconds(4102444800));
+
+    // ---- exam attempts (how an exam went)
+    public List<ExamAttempt> GetAttempts()
+    {
+        using var c = Open();
+        using var cmd = c.CreateCommand();
+        cmd.CommandText = "SELECT id,number,enrolment_key,day,title,grade,ects,auto,manual FROM exam_attempts ORDER BY day DESC, title";
+        using var r = cmd.ExecuteReader();
+        var l = new List<ExamAttempt>();
+        while (r.Read())
+            l.Add(new()
+            {
+                Id = r.GetInt64(0), Number = r.GetString(1), EnrolmentKey = r.GetString(2),
+                Day = DateOnly.ParseExact(r.GetString(3), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), Title = r.GetString(4),
+                Grade = r.IsDBNull(5) ? null : r.GetString(5), Ects = r.IsDBNull(6) ? null : r.GetDouble(6),
+                Auto = (ExamOutcome)r.GetInt32(7), Manual = r.IsDBNull(8) ? null : (ExamOutcome)r.GetInt32(8),
+            });
+        return l;
+    }
+
+    /// <summary>Inserts or updates what a sync knows. The manual mark is only written by <see cref="MarkExam"/>.</summary>
+    public void SaveAttempt(ExamAttempt a)
+    {
+        using var c = Open();
+        var values = new (string, object?)[]
+        {
+            ("$i", a.Id), ("$n", a.Number), ("$e", a.EnrolmentKey), ("$d", a.Day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)),
+            ("$t", a.Title), ("$g", a.Grade), ("$c", a.Ects), ("$a", (int)a.Auto), ("$m", (int?)a.Manual),
+        };
+        if (a.Id > 0)
+            Exec(c, "UPDATE exam_attempts SET number=$n,enrolment_key=$e,day=$d,title=$t,grade=$g,ects=$c,auto=$a WHERE id=$i", values);
+        else
+        {
+            Exec(c, "INSERT INTO exam_attempts(number,enrolment_key,day,title,grade,ects,auto,manual) VALUES($n,$e,$d,$t,$g,$c,$a,$m)", values);
+            using var id = c.CreateCommand();
+            id.CommandText = "SELECT last_insert_rowid()";
+            a.Id = (long)id.ExecuteScalar()!;
+        }
+    }
+
+    /// <summary>The student's own verdict; null returns to what u:space says.</summary>
+    public void MarkExam(ExamAttempt a, ExamOutcome? manual)
+    {
+        if (a.Id == 0) SaveAttempt(a);
+        a.Manual = manual;
+        using var c = Open();
+        Exec(c, "UPDATE exam_attempts SET manual=$m WHERE id=$i", ("$m", (int?)manual), ("$i", a.Id));
+    }
+
+    public void DeleteAttempt(long id)
+    {
+        using var c = Open();
+        Exec(c, "DELETE FROM exam_attempts WHERE id=$i", ("$i", id));
+    }
+
+    /// <summary>Courses and sections whose exam is passed.</summary>
+    public HashSet<string> PassedEnrolments() =>
+        GetAttempts().Where(a => a.Outcome == ExamOutcome.Passed && a.EnrolmentKey.Length > 0).Select(a => a.EnrolmentKey).ToHashSet();
 
     /// <summary>Remembers the shape of a u:space exam item (once per distinct shape) so the parser can be corrected.</summary>
     public bool RememberExamShape(string shape, string sampleJson, DateTimeOffset now)

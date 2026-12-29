@@ -76,6 +76,7 @@ public static class CourseKinds
     public const string ExamChanged = "ExamChanged";
     public const string ExamRegOpens = "ExamRegOpens";
     public const string ExamRegClosing = "ExamRegClosing";
+    public const string ExamResult = "ExamResult";
 
     public static readonly (string Kind, string Label, bool Default)[] All =
     [
@@ -89,5 +90,6 @@ public static class CourseKinds
         (ExamChanged, "Exam dates: new / changed / removed", true),
         (ExamRegOpens, "Exam registration opens", true),
         (ExamRegClosing, "Exam registration closes soon (not registered yet)", true),
+        (ExamResult, "New exam result", true),
     ];
 }

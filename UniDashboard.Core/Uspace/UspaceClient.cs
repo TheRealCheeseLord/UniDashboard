@@ -26,8 +26,12 @@ public record EnrolmentDto(
 /// (<c>authToken</c> in the page HTML) and a JSON envelope naming the target service/path.
 /// Auth: saved DPAPI-encrypted session cookies (no browser) → headless Shibboleth login (same u:account as Moodle).
 /// </summary>
-/// <summary>An exam registration ("Prüfungsanmeldung") of the student. Parsed defensively: the exact JSON shape is unverified.</summary>
-public record ExamRegistrationDto(string LvNr, string Semester, string ExtId, DateTimeOffset? Begin, DateTimeOffset? End, string? Room, string Status, string RawJson);
+/// <summary>An exam registration ("Prüfungsanmeldung") of the student. <c>LvNr</c> is the exam number: the course number, or "01-1234" style for section exams.</summary>
+public record ExamRegistrationDto(string LvNr, string Semester, string ExtId, DateTimeOffset? Begin, DateTimeOffset? End, string? Room, string Status, string RawJson,
+    string UfindId = "", string Title = "", bool NoShow = false);
+
+/// <summary>A graded exam from u:space "Prüfungsleistungen".</summary>
+public record ExamResultDto(string Number, string Semester, string Title, DateTimeOffset Date, string? Grade, double? Ects);
 
 /// <summary>
 /// One study ("Studium") of the student from u:space <c>studienuebersicht /v1/uebersicht/studien</c>.
@@ -42,6 +46,8 @@ public interface IEnrolmentSource
     IReadOnlyList<StudyDto> LastStudies => [];
     /// <summary>Exam registrations seen in the last <see cref="GetEnrolmentsAsync"/> call.</summary>
     IReadOnlyList<ExamRegistrationDto> LastExamRegistrations { get; }
+    /// <summary>Exam results seen in the last <see cref="GetEnrolmentsAsync"/> call; null when they could not be fetched.</summary>
+    IReadOnlyList<ExamResultDto>? LastExamResults => null;
     Task<List<EnrolmentDto>> GetEnrolmentsAsync(bool headless, CancellationToken ct = default);
 }
 
@@ -51,12 +57,14 @@ public class UspaceClient(AppSettings settings, string? sessionPath = null) : IE
     const string Page = Base + "/web/studium/anmeldeuebersicht";
     const string Target = "as-studierende-anmeldeuebersicht";
     const string StudyTarget = "studienuebersicht";
+    const string ResultTarget = "studierende-pruefungsleistung";
     static readonly Regex Done = new(@"^https://uspace\.univie\.ac\.at/(?!c/portal/login)");
 
     readonly string _sessionPath = sessionPath ?? Path.Combine(Paths.Root, "uspace-session.bin");
     public string? LastMethod { get; private set; }
     public IReadOnlyList<ExamRegistrationDto> LastExamRegistrations { get; private set; } = [];
     public IReadOnlyList<StudyDto> LastStudies { get; private set; } = [];
+    public IReadOnlyList<ExamResultDto>? LastExamResults { get; private set; }
 
     /// <summary>Visible login window; set by the App. The Agent leaves it null and never shows a browser.</summary>
     public IInteractiveLogin? Interactive { get; set; }
@@ -107,6 +115,7 @@ public class UspaceClient(AppSettings settings, string? sessionPath = null) : IE
             SaveSession(web.Export());   // keep rolling cookies fresh
             LastExamRegistrations = ParseExamRegistrations(list);
             LastStudies = await TryGetStudiesAsync(web, csrf, ct);
+            LastExamResults = await TryGetResultsAsync(web, csrf, ct);
             return ParseEnrolments(list);
         }
         // Network trouble (no HTTP status) or a refused request: treat as "no session"; real API errors (with a status) propagate.
@@ -122,6 +131,30 @@ public class UspaceClient(AppSettings settings, string? sessionPath = null) : IE
             return doc is null ? [] : ParseStudies(doc);
         }
         catch (Exception e) when (e is HttpRequestException or JsonException) { return []; }
+    }
+
+    static async Task<List<ExamResultDto>?> TryGetResultsAsync(WebSession web, string csrf, CancellationToken ct)
+    {
+        try
+        {
+            using var doc = await CallAsync(web, csrf, "GET", "/v1/pruefungsleistungen", null, ct, ResultTarget);
+            return doc is null ? null : ParseExamResults(doc);
+        }
+        catch (Exception e) when (e is HttpRequestException or JsonException) { return null; }
+    }
+
+    public static List<ExamResultDto> ParseExamResults(JsonDocument doc)
+    {
+        var list = new List<ExamResultDto>();
+        if (doc.RootElement.ValueKind != JsonValueKind.Array) return list;
+        foreach (var r in doc.RootElement.EnumerateArray())
+        {
+            if (AsDate(Pick(r, "datum")) is not { } date) continue;
+            var ects = Pick(r, "ects") is { ValueKind: JsonValueKind.Number } n ? n.GetDouble() : (double?)null;
+            list.Add(new(AsString(Pick(r, "nummer")) ?? "", AsString(Pick(r, "semesterKuerzel")) ?? "", AsString(Pick(r, "titel")) ?? "", date,
+                AsString(Pick(r, "note")), ects));
+        }
+        return list;
     }
 
     /// <summary>Parses the study list defensively (unknown/missing fields are skipped).</summary>
@@ -259,7 +292,7 @@ public class UspaceClient(AppSettings settings, string? sessionPath = null) : IE
         return list;
     }
 
-    // ---------- exam registrations (defensive; shape verified only once the user has registered for an exam)
+    // ---------- exam registrations and results (parsed defensively)
 
     static JsonElement? Pick(JsonElement obj, params string[] names)
     {
@@ -300,15 +333,25 @@ public class UspaceClient(AppSettings settings, string? sessionPath = null) : IE
             var exam = hasPruefung ? p : item;
             JsonElement? lv = item.TryGetProperty("lehrveranstaltung", out var l) && l.ValueKind == JsonValueKind.Object ? l
                 : Pick(exam, "lehrveranstaltung");
-            var lvNr = AsString(lv is { } x ? Pick(x, "lvNr") : null) ?? AsString(Pick(exam, "lvNr", "lvnr")) ?? "";
+            var lvNr = AsString(lv is { } x ? Pick(x, "lvNr") : null) ?? AsString(Pick(exam, "lvNr", "lehrinhaltNummer")) ?? "";
             var ext = AsString(Pick(exam, "extId", "externeId", "pruefungExtId", "pruefungsExtId", "pruefungId", "pruefungsId", "id"))
                       ?? AsString(Pick(item, "extId", "pruefungId", "id")) ?? "";
             var begin = AsDate(Pick(exam, "beginn", "beginnZeit", "beginnDatum", "start", "datum", "termin", "pruefungsdatum", "datumVon", "von"));
             var end = AsDate(Pick(exam, "ende", "endeZeit", "endDatum", "bis", "datumBis"));
             var room = AsString(Pick(exam, "raumName", "raum", "ort", "pruefungsort"));
+            // The real slot and room are in "termine"; "datum" is only the day.
+            if (Pick(exam, "termine") is { ValueKind: JsonValueKind.Array } te && te.GetArrayLength() > 0)
+            {
+                begin = AsDate(Pick(te[0], "beginn")) ?? begin;
+                end = AsDate(Pick(te[0], "ende")) ?? end;
+                room = AsString(Pick(te[0], "raumName")) ?? room;
+            }
+            if (room is not null) room = Regex.Replace(room, @"\s{2,}", " ").Trim();
+            var ufindId = Regex.Match(AsString(Pick(exam, "ufindLink")) ?? "", @"[?&]prueid=(\d+)").Groups[1].Value;
             var sem = Str(item, "semesterKuerzel");
             if (sem.Length == 0 && lv is { } lvv) sem = Str(lvv, "semesterKuerzel");
-            list.Add(new(lvNr, sem, ext, begin, end, room, Str(item, "status"), item.GetRawText()));
+            list.Add(new(lvNr, sem, ext, begin, end, room, Str(item, "status"), item.GetRawText(), ufindId,
+                AsString(Pick(exam, "lehrinhaltTitel", "titel")) ?? "", Pick(item, "nichtErschienen") is { ValueKind: JsonValueKind.True }));
         }
         return list;
     }

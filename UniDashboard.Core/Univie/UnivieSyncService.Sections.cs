@@ -102,13 +102,14 @@ public partial class UnivieSyncService
         }
 
         var fresh = new List<ExamRecord>();
-        var mine = _regs.Where(r => r.LvNr.Length == 0 && (r.Semester.Length == 0 || r.Semester == sem)
+        var mine = _regs.Where(r => !ExamAttempt.IsCourseNumber(r.LvNr) && (r.Semester.Length == 0 || r.Semester == sem)
                                     && !r.Status.Contains("ABGEMELDET", StringComparison.OrdinalIgnoreCase)).ToList();
         var used = new HashSet<ExamRegistrationDto>();
         foreach (var d in dates)
         {
-            var reg = mine.FirstOrDefault(r => r.ExtId.Length > 0 && (r.ExtId == d.Id || r.ExtId == d.ExtId))
-                      ?? mine.FirstOrDefault(r => !used.Contains(r) && r.Begin is { } b && b.ToLocalTime().Date == d.Begin.ToLocalTime().Date);
+            var reg = mine.FirstOrDefault(r => r.UfindId.Length > 0 && (r.UfindId == d.Id || d.ExtId == r.UfindId || d.ExtId == "sect:" + r.UfindId))
+                      ?? mine.FirstOrDefault(r => r.ExtId.Length > 0 && (r.ExtId == d.Id || r.ExtId == d.ExtId))
+                      ?? mine.FirstOrDefault(r => r.UfindId.Length == 0 && !used.Contains(r) && r.Begin is { } b && b.ToLocalTime().Date == d.Begin.ToLocalTime().Date);
             if (reg is not null) used.Add(reg);
             fresh.Add(new()
             {
